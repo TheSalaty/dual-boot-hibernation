@@ -317,7 +317,12 @@ run() {
         systemctl is-active -q os-switch-session.service ||
             systemd-run --quiet --collect --unit=os-switch-session -p PAMName=login -p User=$user \
                 /usr/bin/sleep infinity
-        for _ in 1 2 3 4 5 6 7 8 9 10; do [ -S /run/user/1000/bus ] && break; sleep 0.3; done" </dev/null 2>/dev/null || true
+        for _ in 1 2 3 4 5 6 7 8 9 10; do [ -S /run/user/1000/bus ] && break; sleep 0.3; done
+        # Services started on demand, the keyring's password dialog among them,
+        # take the display from the user's systemd, not from the caller.
+        runuser -u $user -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+            systemctl --user set-environment DISPLAY=:0 WAYLAND_DISPLAY=$INSIDE/wslg/runtime-dir/wayland-0 \
+            XDG_SESSION_TYPE=wayland" </dev/null 2>/dev/null || true
     gpu=$(cat "$STATE/gpu" 2>/dev/null || true)
     # shellcheck disable=SC2086  # nothing at all when there is no GPU
     in_container /usr/bin/runuser -u "$user" -- /usr/bin/env ${gpu:+GALLIUM_DRIVER=$gpu} \
@@ -402,8 +407,26 @@ byte() { printf "\\$(printf '%03o' "$1")"; }
 
 # Start a desktop application by its id. It runs as a service of the user's
 # own systemd, so it keeps running after the Windows shortcut has returned.
+#
+# The login keyring is never unlocked here: Windows' sign-in does not reach
+# Linux. Chrome, and every Electron app, then falls back to an empty key and
+# throws away all cookies and sign-ins it can no longer read. So the keyring is
+# unlocked first (its password dialog), and nothing starts while it stays locked.
 launch() {
     run /bin/sh -c '
+        locked() {
+            busctl --user get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/login \
+                org.freedesktop.Secret.Collection Locked 2>/dev/null | grep -q true
+        }
+        if locked; then
+            secret-tool search --unlock xdg:schema chrome_libsecret_os_crypt_password_v2 >/dev/null 2>&1 || true
+            if locked; then
+                command -v notify-send >/dev/null &&
+                    notify-send -a os-switch "$1 not started" "The keyring stayed locked. Start it again and enter your Linux password."
+                echo "the keyring is locked, not starting $1 (it would lose its sign-ins)" >&2
+                exit 1
+            fi
+        fi
         for d in '"$APP_DIRS"' "$HOME/.local/share/applications"; do
             [ -f "$d/$1.desktop" ] || continue
             # The command line, without the placeholders for files to open.
