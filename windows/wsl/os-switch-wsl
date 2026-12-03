@@ -319,10 +319,10 @@ run() {
                 /usr/bin/sleep infinity
         for _ in 1 2 3 4 5 6 7 8 9 10; do [ -S /run/user/1000/bus ] && break; sleep 0.3; done
         # Services started on demand, the keyring's password dialog among them,
-        # take the display from the user's systemd, not from the caller.
+        # take the display from the bus's activation environment, not from the caller.
         runuser -u $user -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
-            systemctl --user set-environment DISPLAY=:0 WAYLAND_DISPLAY=$INSIDE/wslg/runtime-dir/wayland-0 \
-            XDG_SESSION_TYPE=wayland" </dev/null 2>/dev/null || true
+            dbus-update-activation-environment --systemd DISPLAY=:0 \
+            WAYLAND_DISPLAY=$INSIDE/wslg/runtime-dir/wayland-0 XDG_SESSION_TYPE=wayland" </dev/null 2>/dev/null || true
     gpu=$(cat "$STATE/gpu" 2>/dev/null || true)
     # shellcheck disable=SC2086  # nothing at all when there is no GPU
     in_container /usr/bin/runuser -u "$user" -- /usr/bin/env ${gpu:+GALLIUM_DRIVER=$gpu} \
@@ -419,7 +419,9 @@ launch() {
                 org.freedesktop.Secret.Collection Locked 2>/dev/null | grep -q true
         }
         if locked; then
+            # Opens the password dialog and returns without waiting for it.
             secret-tool search --unlock xdg:schema chrome_libsecret_os_crypt_password_v2 >/dev/null 2>&1 || true
+            for _ in $(seq 120); do locked || break; sleep 1; done
             if locked; then
                 command -v notify-send >/dev/null &&
                     notify-send -a os-switch "$1 not started" "The keyring stayed locked. Start it again and enter your Linux password."
